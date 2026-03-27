@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <meta name="description" content="University of Ghana – QR Code Attendance System"/>
+  <meta name="keywords" content="University of Ghana, attendance, QR code, lecturer, student"/>
+  <title>UG QR Attendance System</title>
+  <link rel="manifest" href="manifest.json"/>
+  <meta name="theme-color" id="theme-color-meta" content="#006b3f"/>
+
+  <!-- External: QR generator + SheetJS -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js" defer></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js" defer></script>
+  <!-- Firebase (read-only realtime listener for student check-in live view) -->
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+  <!-- Stylesheets -->
+  <link rel="stylesheet" href="css/main.css"/>
+  <link rel="stylesheet" href="css/components.css"/>
+  <link rel="stylesheet" href="css/dark.css"/>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════
+     MODAL SYSTEM (replaces all browser alert/confirm/prompt)
+════════════════════════════════════════════════════ -->
+<div id="modal-overlay" class="modal-overlay" style="display:none" role="dialog" aria-modal="true">
+  <div class="modal-box" id="modal-box">
+    <div class="modal-icon" id="modal-icon"></div>
+    <div class="modal-title" id="modal-title"></div>
+    <div class="modal-msg" id="modal-msg"></div>
+    <input type="text" id="modal-input" class="modal-input" style="display:none" placeholder=""/>
+    <div class="modal-actions" id="modal-actions"></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     OFFLINE / DEMO BANNERS
+════════════════════════════════════════════════════ -->
+<div id="offline-bar" class="banner banner-danger" style="display:none">
+  📡 You are offline — check-ins will sync when reconnected.
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     LANDING
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-landing">
+  <div class="land-wrap">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png"
+         alt="University of Ghana" class="ug-logo" onerror="this.src='assets/ug-logo-fallback.svg'"/>
+    <h1 class="land-title">QR Attendance System</h1>
+    <p class="land-sub">University of Ghana, Legon</p>
+    <div class="role-cards">
+      <div class="role-card" onclick="APP.goTo('lec-login')">
+        <div class="role-icon">👨‍🏫</div>
+        <div class="role-name">Lecturer</div>
+        <div class="role-desc">Sign in to manage sessions</div>
+      </div>
+      <div class="role-card" onclick="APP.goTo('stu-scan')">
+        <div class="role-icon">🎒</div>
+        <div class="role-name">Student</div>
+        <div class="role-desc">Scan QR code to check in</div>
+      </div>
+      <div class="role-card" onclick="APP.goTo('admin-login')" style="border-style:dashed">
+        <div class="role-icon">🔐</div>
+        <div class="role-name">Admin</div>
+        <div class="role-desc">Admin &amp; co-admin portal</div>
+      </div>
+    </div>
+    <button class="theme-fab" onclick="THEME.toggle()" title="Toggle dark/light mode">🌙</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     ADMIN LOGIN
+     - Shows first-time setup if no super admin exists
+     - After setup: plain email/password only (no "super admin" label)
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-admin-login">
+  <div class="auth-card" style="max-width:460px">
+    <div class="auth-logo"><img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" style="height:48px;object-fit:contain"/></div>
+    <div class="auth-title" id="al-title">Admin Portal</div>
+    <div class="auth-sub"   id="al-sub">Sign in with your admin credentials</div>
+    <div class="alert" id="al-alert"></div>
+
+    <!-- FIRST-TIME SETUP (removed after first admin created) -->
+    <div id="al-setup" style="display:none">
+      <div class="strip amber"><strong>First-time setup:</strong> Create the administrator account. This form only appears once.</div>
+      <div class="field"><label>Full name</label>
+        <input type="text" id="sa-name" placeholder="Administrator name" autocomplete="off"/>
+      </div>
+      <div class="field"><label>Email address</label>
+        <input type="email" id="sa-email" placeholder="admin@ug.edu.gh" autocomplete="off"/>
+      </div>
+      <div class="field"><label>Password</label>
+        <div class="pw-wrap">
+          <input type="password" id="sa-pass" placeholder="Min 8 characters"/>
+          <button class="eye-btn" onclick="UI.tgEye('sa-pass',this)" tabindex="-1">👁</button>
+        </div>
+      </div>
+      <div class="field"><label>Confirm password</label>
+        <input type="password" id="sa-pass2" placeholder="Repeat password"/>
+      </div>
+      <button class="btn btn-primary" id="sa-btn" onclick="AUTH.setupSuperAdmin()">Create admin account</button>
+    </div>
+
+    <!-- NORMAL LOGIN -->
+    <div id="al-login" style="display:none">
+      <div class="field"><label>Email address</label>
+        <input type="email" id="al-email" placeholder="admin@ug.edu.gh" autocomplete="email"
+               onkeydown="if(event.key==='Enter')AUTH.adminLogin()"/>
+      </div>
+      <div class="field"><label>Password</label>
+        <div class="pw-wrap">
+          <input type="password" id="al-pass" placeholder="Password" autocomplete="current-password"
+                 onkeydown="if(event.key==='Enter')AUTH.adminLogin()"/>
+          <button class="eye-btn" onclick="UI.tgEye('al-pass',this)" tabindex="-1">👁</button>
+        </div>
+      </div>
+      <button class="btn btn-ug" onclick="AUTH.adminLogin()">Sign in</button>
+      <div class="auth-link">Not an admin yet?
+        <a onclick="APP.goTo('cadm-apply')">Apply for co-admin access</a>
+      </div>
+    </div>
+    <div class="auth-link" style="margin-top:12px"><a onclick="APP.goTo('landing')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     CO-ADMIN APPLICATION
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-cadm-apply">
+  <div class="auth-card" style="max-width:480px">
+    <div class="auth-logo">🤝</div>
+    <div class="auth-title">Co-Admin Application</div>
+    <div class="auth-sub">Apply for co-admin access — the super admin will approve or reject</div>
+    <div class="alert" id="ca-alert"></div>
+    <div class="two-col">
+      <div class="field"><label>Full name</label>
+        <input type="text" id="ca-name" placeholder="Your name"/>
+      </div>
+      <div class="field"><label>Email</label>
+        <input type="email" id="ca-email" placeholder="you@ug.edu.gh"/>
+      </div>
+    </div>
+    <div class="field"><label>Department</label>
+      <select id="ca-dept"><option value="">Select department…</option></select>
+    </div>
+    <div class="field"><label>Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="ca-pass" placeholder="Min 8 characters"/>
+        <button class="eye-btn" onclick="UI.tgEye('ca-pass',this)" tabindex="-1">👁</button>
+      </div>
+    </div>
+    <div class="field"><label>Confirm password</label>
+      <input type="password" id="ca-pass2" placeholder="Repeat password"/>
+    </div>
+    <div class="strip amber" style="font-size:12px">Your application will be reviewed. You can sign in once approved.</div>
+    <button class="btn btn-primary" id="ca-btn" onclick="AUTH.coAdminApply()">Submit application</button>
+    <div class="auth-link">Already approved? <a onclick="APP.goTo('admin-login')">Sign in</a></div>
+    <div class="auth-link"><a onclick="APP.goTo('landing')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     LECTURER LOGIN
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-lec-login">
+  <div class="auth-card">
+    <div class="auth-logo"><img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" style="height:48px;object-fit:contain"/></div>
+    <div class="auth-title">Lecturer Sign In</div>
+    <div class="auth-sub">University of Ghana — sign in with your UG credentials</div>
+    <div class="alert" id="ll-alert"></div>
+    <div class="field"><label>UG Email address</label>
+      <input type="email" id="ll-email" placeholder="name@dept.ug.edu.gh" autocomplete="email"/>
+    </div>
+    <div class="field"><label>Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="ll-pass" placeholder="Password" autocomplete="current-password"
+               onkeydown="if(event.key==='Enter')AUTH.lecLogin()"/>
+        <button class="eye-btn" onclick="UI.tgEye('ll-pass',this)" tabindex="-1">👁</button>
+      </div>
+    </div>
+    <button class="btn btn-ug" id="ll-btn" onclick="AUTH.lecLogin()">Sign in</button>
+    <div class="auth-link">No account? <a onclick="APP.goTo('lec-signup')">Register with your Unique ID</a></div>
+    <div class="auth-link">Teaching Assistant? <a onclick="APP.goTo('ta-login')">Sign in here</a></div>
+    <div class="auth-link"><a onclick="APP.goTo('landing')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     LECTURER SIGNUP
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-lec-signup">
+  <div class="auth-card" style="max-width:500px">
+    <div class="auth-logo"><img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" style="height:48px;object-fit:contain"/></div>
+    <div class="auth-title">Lecturer Registration</div>
+    <div class="auth-sub">University of Ghana — enter the Unique ID your admin issued</div>
+    <div class="alert" id="ls-alert"></div>
+    <div class="field">
+      <label>Unique Lecturer ID <span class="required-note">— issued by admin</span></label>
+      <input type="text" id="ls-uid" placeholder="LEC-XXXXXXXXXX" autocomplete="off"
+             oninput="this.value=this.value.toUpperCase()" style="font-family:monospace;letter-spacing:.05em;font-size:15px"/>
+    </div>
+    <div class="two-col">
+      <div class="field"><label>Full name</label>
+        <input type="text" id="ls-name" placeholder="Dr. Ama Mensah" autocomplete="name"/>
+      </div>
+      <div class="field"><label>UG Email <span class="required-note">.ug.edu.gh</span></label>
+        <input type="email" id="ls-email" placeholder="name@dept.ug.edu.gh" autocomplete="email"/>
+      </div>
+    </div>
+    <div class="field"><label>Department</label>
+      <select id="ls-dept"><option value="">Select your department…</option></select>
+    </div>
+    <div class="field"><label>Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="ls-pass" placeholder="Min 8 characters" autocomplete="new-password"/>
+        <button class="eye-btn" onclick="UI.tgEye('ls-pass',this)" tabindex="-1">👁</button>
+      </div>
+    </div>
+    <div class="field"><label>Confirm password</label>
+      <input type="password" id="ls-pass2" placeholder="Repeat password" autocomplete="new-password"/>
+    </div>
+    <button class="btn btn-ug" id="ls-btn" onclick="AUTH.lecSignup()">Create account</button>
+    <div class="auth-link">Already registered? <a onclick="APP.goTo('lec-login')">Sign in</a></div>
+    <div class="auth-link"><a onclick="APP.goTo('landing')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     TEACHING ASSISTANT LOGIN
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-ta-login">
+  <div class="auth-card">
+    <div class="auth-logo">🎓</div>
+    <div class="auth-title">Teaching Assistant Sign In</div>
+    <div class="auth-sub">Sign in with your UG student credentials</div>
+    <div class="alert" id="tl-alert"></div>
+    <div class="field"><label>UG Student Email</label>
+      <input type="email" id="tl-email" placeholder="sid@st.ug.edu.gh" autocomplete="email"/>
+    </div>
+    <div class="field"><label>Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="tl-pass" placeholder="Password" autocomplete="current-password"
+               onkeydown="if(event.key==='Enter')AUTH.taLogin()"/>
+        <button class="eye-btn" onclick="UI.tgEye('tl-pass',this)" tabindex="-1">👁</button>
+      </div>
+    </div>
+    <button class="btn btn-teal" id="tl-btn" onclick="AUTH.taLogin()">Sign in</button>
+    <div class="auth-link">Have an invite code? <a onclick="APP.goTo('ta-signup')">Register here</a></div>
+    <div class="auth-link"><a onclick="APP.goTo('lec-login')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     TEACHING ASSISTANT SIGNUP
+════════════════════════════════════════════════════ -->
+<div class="view center" id="view-ta-signup">
+  <div class="auth-card" style="max-width:460px">
+    <div class="auth-logo">🎓</div>
+    <div class="auth-title">Teaching Assistant Registration</div>
+    <div class="auth-sub">Enter the invite code from your lecturer's email</div>
+    <div class="alert" id="ts-alert"></div>
+    <div class="field"><label>Invite code <span class="required-note">— from invite email</span></label>
+      <input type="text" id="ts-code" placeholder="Enter invite code" autocomplete="off"
+             oninput="this.value=this.value.toUpperCase()" style="font-family:monospace;letter-spacing:.1em;font-size:16px;text-align:center"/>
+    </div>
+    <div class="field"><label>Full name</label>
+      <input type="text" id="ts-name" placeholder="Your full name" autocomplete="name"/>
+    </div>
+    <div class="field"><label>UG Student Email <span class="required-note">@st.ug.edu.gh</span></label>
+      <input type="email" id="ts-email" placeholder="sid@st.ug.edu.gh" autocomplete="email"/>
+    </div>
+    <div class="field"><label>Password</label>
+      <div class="pw-wrap">
+        <input type="password" id="ts-pass" placeholder="Min 8 characters" autocomplete="new-password"/>
+        <button class="eye-btn" onclick="UI.tgEye('ts-pass',this)" tabindex="-1">👁</button>
+      </div>
+    </div>
+    <div class="field"><label>Confirm password</label>
+      <input type="password" id="ts-pass2" placeholder="Repeat password" autocomplete="new-password"/>
+    </div>
+    <button class="btn btn-teal" id="ts-btn" onclick="AUTH.taSignup()">Create TA account</button>
+    <div class="auth-link">Already registered? <a onclick="APP.goTo('ta-login')">Sign in</a></div>
+    <div class="auth-link"><a onclick="APP.goTo('landing')">← Back</a></div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     LECTURER / TA DASHBOARD
+════════════════════════════════════════════════════ -->
+<div class="view" id="view-lecturer">
+  <div class="topbar">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" class="topbar-logo"/>
+    <span class="tb-title" id="lec-tb-title">Lecturer Dashboard</span>
+    <span class="rpill" id="lec-role-pill">Lecturer</span>
+    <span class="tb-user" id="lec-tb-name"></span>
+    <button class="theme-btn" onclick="THEME.toggle()" title="Toggle theme">🌙</button>
+    <button class="tb-btn" onclick="AUTH.lecLogout()">Sign out</button>
+  </div>
+  <div class="tabs" id="lec-tabs">
+    <div class="tab active" data-tab="session" onclick="LEC.switchTab('session')">Session</div>
+    <div class="tab" data-tab="records"  onclick="LEC.switchTab('records')">My Records</div>
+    <div class="tab" data-tab="reports"  onclick="LEC.switchTab('reports')">Reports</div>
+    <div class="tab" data-tab="tas"      onclick="LEC.switchTab('tas')" id="ta-tab" style="display:none">Teaching Assistants</div>
+  </div>
+
+  <!-- SESSION -->
+  <div class="tab-page active" id="lec-pg-session">
+    <div class="pg">
+      <div id="lec-setup">
+        <h2>Create a session</h2>
+        <p class="sub">Get your classroom GPS first — this pins the location fence. Then generate the QR code.</p>
+        <div class="lecid-box">
+          <div><div class="li-lbl">Your Lecturer ID</div><div class="li-val" id="lecid-val">—</div></div>
+          <div style="font-size:10px;opacity:.7;text-align:right">UG assigned<br/>unique ID</div>
+        </div>
+        <div class="two-col">
+          <div class="field"><label>Course code</label>
+            <input type="text" id="l-code" placeholder="MATH101" oninput="this.value=this.value.toUpperCase()"/>
+          </div>
+          <div class="field"><label>Course name</label>
+            <input type="text" id="l-course" placeholder="Mathematics"/>
+          </div>
+        </div>
+        <div class="field"><label>Lecturer name</label>
+          <input type="text" id="l-lecname" readonly/>
+        </div>
+        <div class="sl-row">
+          <label>Duration</label>
+          <input type="range" id="l-dur" min="5" max="90" value="60"
+                 oninput="document.getElementById('l-dur-val').textContent=UI.fmtDur(+this.value)"/>
+          <span class="sv" id="l-dur-val">60 min</span>
+        </div>
+        <!-- Mandatory location step -->
+        <div class="loc-step">
+          <h3>📍 Step 1 — Get classroom location</h3>
+          <p>Required for every session. Sets the attendance fence students must be within.</p>
+          <div class="sl-row" style="margin-bottom:8px">
+            <label>Fence radius</label>
+            <input type="range" id="l-radius" min="20" max="500" value="100"
+                   oninput="document.getElementById('l-rad-val').textContent=this.value+'m'"/>
+            <span class="sv" id="l-rad-val">100m</span>
+          </div>
+          <button class="btn btn-teal" id="get-loc-btn" onclick="LEC.getLoc()">📍 Get my current location</button>
+          <div class="loc-result" id="loc-result"></div>
+        </div>
+        <div class="tog-wrap" onclick="LEC.toggleLocFence()">
+          <div class="tog on" id="loc-tog"><div class="tok"></div></div>
+          <label id="loc-lbl">Location fence enabled</label>
+        </div>
+        <button class="btn btn-ug" id="gen-btn" onclick="LEC.startSession()" disabled>
+          Step 2 — Generate QR code
+        </button>
+        <p class="gen-hint" id="gen-hint">Get your classroom location first to unlock this button.</p>
+      </div>
+
+      <div id="lec-active" style="display:none">
+        <h2>Session active</h2>
+        <p class="sub">Display the QR code — check-ins appear here in real time.</p>
+        <div class="strip purple" id="sess-info-strip">
+          <strong id="l-si-code"></strong> — <span id="l-si-course"></span><br/>
+          Lecturer: <strong id="l-si-lec"></strong> · Date: <strong id="l-si-date"></strong><br/>
+          ID: <strong id="l-si-lecid"></strong> · Session: <strong id="l-si-id"></strong> · <strong id="l-si-dur"></strong>
+          <div class="sec-pills" id="sec-pills"></div>
+        </div>
+        <div id="l-loc-card" class="strip teal">
+          <strong id="l-lfc-title">Location fence active</strong>
+          <div class="loc-coords" id="l-lfc-detail"></div>
+        </div>
+        <div class="qr-wrap">
+          <div id="qr-box"></div>
+          <div class="qr-btns">
+            <button class="btn btn-secondary btn-sm" onclick="LEC.downloadQR()">⬇ Download QR</button>
+          </div>
+          <div class="countdown" id="l-cd">—</div>
+          <p class="qr-hint">Students scan with their phone camera</p>
+        </div>
+        <div class="list-hdr">
+          <h3>Present students</h3>
+          <span class="badge" id="l-att-count">0</span>
+        </div>
+        <div id="l-att-list"><div class="att-empty">Waiting for students…</div></div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-secondary btn-sm" id="csv-btn" style="display:none"
+                  onclick="LEC.exportCSV()">Export CSV</button>
+        </div>
+        <div id="l-blk-wrap" style="display:none">
+          <hr class="divider"/>
+          <div class="list-hdr">
+            <h3 class="danger-text">Blocked attempts</h3>
+            <span class="badge-red" id="l-blk-count">0</span>
+          </div>
+          <div id="l-blk-list"></div>
+        </div>
+        <hr class="divider"/>
+        <button class="btn btn-danger" onclick="LEC.endSession()">End session &amp; save records</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RECORDS -->
+  <div class="tab-page" id="lec-pg-records">
+    <div class="pg">
+      <h2>My past sessions</h2>
+      <p class="sub">Admin backup is always preserved even if you delete records here.</p>
+      <div id="records-list"><div class="no-rec">No completed sessions yet.</div></div>
+    </div>
+  </div>
+
+  <!-- REPORTS -->
+  <div class="tab-page" id="lec-pg-reports">
+    <div class="pg">
+      <h2>Course attendance reports</h2>
+      <p class="sub">Download Excel files per course — Sheet 1: full attendance list, Sheet 2: student frequency &amp; percentage.</p>
+      <div id="reports-list"><div class="no-rec">No sessions yet.</div></div>
+    </div>
+  </div>
+
+  <!-- TEACHING ASSISTANTS -->
+  <div class="tab-page" id="lec-pg-tas">
+    <div class="pg">
+      <h2>Teaching Assistants</h2>
+      <p class="sub">Add a TA by entering their UG student email. They'll receive an email invite.</p>
+      <div class="inner-panel">
+        <h3>Add a Teaching Assistant</h3>
+        <div class="alert" id="ta-invite-alert"></div>
+        <div class="field" style="margin-top:10px">
+          <label>TA's UG student email <span class="required-note">@st.ug.edu.gh</span></label>
+          <input type="email" id="ta-email-input" placeholder="student-id@st.ug.edu.gh"/>
+        </div>
+        <button class="btn btn-teal btn-sm" onclick="LEC.inviteTA()">Send invite email</button>
+      </div>
+      <div class="list-hdr" style="margin-top:20px">
+        <h3>My Teaching Assistants</h3>
+        <span class="badge" id="ta-count">0</span>
+      </div>
+      <div id="ta-list"><div class="no-rec">No TAs added yet.</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     SUPER ADMIN DASHBOARD
+════════════════════════════════════════════════════ -->
+<div class="view" id="view-sadmin">
+  <div class="topbar">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" class="topbar-logo"/>
+    <span class="tb-title">Admin Dashboard</span>
+    <span class="rpill rpill-red">Administrator</span>
+    <span class="tb-user" id="sadm-name-tb"></span>
+    <button class="theme-btn" onclick="THEME.toggle()" title="Toggle theme">🌙</button>
+    <button class="tb-btn" onclick="AUTH.adminLogout()">Sign out</button>
+  </div>
+  <div class="tabs">
+    <div class="tab active" onclick="SADM.tab('ids')">Unique IDs</div>
+    <div class="tab" onclick="SADM.tab('lecturers')">Lecturers</div>
+    <div class="tab" onclick="SADM.tab('sessions')">All Sessions</div>
+    <div class="tab" onclick="SADM.tab('database')">Database</div>
+    <div class="tab" onclick="SADM.tab('coadmins')">Co-Admins<span class="notif-dot" id="cadm-dot" style="display:none"></span></div>
+    <div class="tab" onclick="SADM.tab('settings')">Settings</div>
+  </div>
+  <div id="sadm-content"><!-- rendered by JS --></div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     CO-ADMIN DASHBOARD
+════════════════════════════════════════════════════ -->
+<div class="view" id="view-cadmin">
+  <div class="topbar">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" class="topbar-logo"/>
+    <span class="tb-title">Co-Admin Dashboard</span>
+    <span class="rpill rpill-amber">Co-Admin</span>
+    <span class="tb-user" id="cadm-tb-name"></span>
+    <button class="theme-btn" onclick="THEME.toggle()" title="Toggle theme">🌙</button>
+    <button class="tb-btn" onclick="AUTH.adminLogout()">Sign out</button>
+  </div>
+  <div class="tabs">
+    <div class="tab active" onclick="CADM.tab('ids')">Assign IDs</div>
+    <div class="tab" onclick="CADM.tab('lecturers')">Lecturers</div>
+    <div class="tab" onclick="CADM.tab('sessions')">Sessions</div>
+    <div class="tab" onclick="CADM.tab('database')">Database</div>
+  </div>
+  <div id="cadm-content"><!-- rendered by JS --></div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     STUDENT SCAN PROMPT
+════════════════════════════════════════════════════ -->
+<div class="view" id="view-stu-scan">
+  <div class="topbar">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" class="topbar-logo"/>
+    <span class="tb-title">Student Check-in</span>
+    <span class="rpill rpill-teal">Student</span>
+    <button class="theme-btn" onclick="THEME.toggle()" title="Toggle theme">🌙</button>
+  </div>
+  <div class="pg" style="text-align:center;padding-top:55px">
+    <div style="font-size:54px;margin-bottom:12px">📷</div>
+    <h2>Scan the QR code</h2>
+    <p class="sub" style="margin-top:6px">Your lecturer displays a QR code when they start a session. Scan it to open the check-in page.</p>
+    <div class="info-card" style="text-align:left;margin-top:16px">
+      <p>How it works</p>
+      <ul>
+        <li>Lecturer starts a session and shows the QR code</li>
+        <li>Scan it — your phone opens the check-in page</li>
+        <li>Your fingerprint is captured for verification</li>
+        <li>Enter your name and student ID to sign in</li>
+        <li>Your check-in appears on the lecturer's screen instantly</li>
+      </ul>
+    </div>
+    <button class="btn btn-secondary" style="max-width:200px;margin:18px auto 0" onclick="APP.goTo('landing')">← Back</button>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     STUDENT CHECK-IN FORM (arrived via QR link)
+════════════════════════════════════════════════════ -->
+<div class="view" id="view-stu-checkin">
+  <div class="topbar">
+    <img src="https://www.ug.edu.gh/sites/default/files/UG_Logo.png" alt="UG" class="topbar-logo"/>
+    <span class="tb-title">Student Check-in</span>
+    <span class="rpill rpill-teal">Student</span>
+    <button class="theme-btn" onclick="THEME.toggle()" title="Toggle theme">🌙</button>
+  </div>
+  <div class="pg">
+    <!-- Loading -->
+    <div class="state-blk show" id="stu-loading">
+      <div class="state-icon">⏳</div>
+      <div class="state-title">Loading session…</div>
+    </div>
+    <!-- Invalid -->
+    <div class="state-blk" id="stu-invalid">
+      <div class="state-icon">⚠️</div>
+      <div class="state-title" id="inv-title">Invalid QR code</div>
+      <div class="state-msg" id="inv-msg"></div>
+    </div>
+    <!-- Done -->
+    <div class="state-blk" id="stu-done">
+      <div class="state-icon">✅</div>
+      <div class="state-title">You're checked in!</div>
+      <div class="state-msg" id="done-msg"></div>
+    </div>
+
+    <!-- Check-in form -->
+    <div id="stu-form" style="display:none">
+      <h2>Check in to class</h2>
+      <p class="sub">A session is active. Complete all steps to record your attendance.</p>
+
+      <!-- Session info -->
+      <div class="stu-sess">
+        <div class="stu-code" id="s-code">—</div>
+        <div class="stu-name" id="s-course">—</div>
+        <div class="stu-meta">
+          <span>📅 <span id="s-date">—</span></span>
+          <span class="countdown" id="s-cd">—</span>
+        </div>
+      </div>
+
+      <!-- Step 1: Fingerprint scan -->
+      <div class="fp-step">
+        <h3>🔏 Step 1 — Scan your fingerprint</h3>
+        <p>Your fingerprint is captured from this device to verify you are physically present and prevent duplicate check-ins.</p>
+        <div class="fp-scan-area" id="fp-scan-area">
+          <div class="fp-icon">☝️</div>
+          <div class="fp-status" id="fp-status">Tap the button to capture your device fingerprint</div>
+        </div>
+        <button class="btn btn-teal" id="fp-btn" onclick="STU.captureFingerprint()">
+          📱 Capture fingerprint
+        </button>
+        <div class="fp-result" id="fp-result" style="display:none">
+          <div class="fp-lbl">Fingerprint captured ✓</div>
+          <div class="fp-val" id="fp-val"></div>
+        </div>
+      </div>
+
+      <!-- Step 2: Student details -->
+      <div class="field" style="margin-top:14px">
+        <label>Full name</label>
+        <input type="text" id="s-name" placeholder="e.g. Ama Owusu" autocomplete="name"/>
+      </div>
+      <div class="field">
+        <label>Student ID <span class="required-note">— unique per session</span></label>
+        <input type="text" id="s-sid" placeholder="e.g. 10XXXXXXX" autocomplete="off"/>
+      </div>
+
+      <!-- Location status -->
+      <div class="loc-status idle" id="ls-box">
+        <div class="ls-dot"></div>
+        <span id="ls-text">Location required — tap to get your location</span>
+      </div>
+
+      <!-- Location + Check-in buttons -->
+      <div id="loc-btn-row" style="display:none">
+        <div class="row-btns">
+          <button class="btn btn-teal" onclick="STU.getLocation()">📍 Get my location</button>
+          <button class="btn btn-ug" id="ci-btn-loc" onclick="STU.checkIn()">Check in</button>
+        </div>
+      </div>
+      <div id="no-loc-row">
+        <button class="btn btn-ug" id="ci-btn" onclick="STU.checkIn()">Check in</button>
+      </div>
+
+      <div class="result-box result-ok"  id="res-ok" style="display:none"></div>
+      <div class="result-box result-err" id="res-err" style="display:none"></div>
+
+      <div class="info-card" style="margin-top:16px">
+        <p>Security rules</p>
+        <ul>
+          <li>Fingerprint required — each device can only check in once per session</li>
+          <li>Student ID must be unique within this session</li>
+          <li>Must be within the location fence set by your lecturer</li>
+          <li>QR code expires after the session duration</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════
+     JAVASCRIPT MODULES (in dependency order)
+════════════════════════════════════════════════════ -->
+<script src="js/config.js"></script>
+<script src="js/api.js"></script>
+<script src="js/modal.js"></script>
+<script src="js/theme.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/auth.js"></script>
+<script src="js/session.js"></script>
+<script src="js/admin.js"></script>
+<script src="js/student.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
